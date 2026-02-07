@@ -1,0 +1,20 @@
+name: BankersAndBonds
+version: 0.0.2
+main: com.brandon.bankersandbonds.BankersAndBondsPlugin
+api-version: '1.21'
+author: Brandon
+
+softdepend:
+  - MultiPolarCurrency
+  - BurgsAndBanners
+
+
+commands:
+  bankerbench:
+    description: Create/remove banker lectern benches.
+    usage: /bankerbench <create|remove>
+    permission: bab.bench.admin
+
+permissions:
+  bab.bench.admin:
+    default: op
