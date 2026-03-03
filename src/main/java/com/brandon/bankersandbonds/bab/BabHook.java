@@ -22,6 +22,9 @@ public final class BabHook {
     private Method getTreasuryUuid;         // Burg#getTreasuryUuid()
     private Method getName;                 // Burg#getName()
 
+    // NEW: Burg#creditTreasury(String,long)
+    private Method creditTreasury;
+
     private boolean available;
 
     public BabHook() {
@@ -40,6 +43,9 @@ public final class BabHook {
             getMoneychangerFeeRate = burgClass.getMethod("getMoneychangerFeeRate");
             getTreasuryUuid = burgClass.getMethod("getTreasuryUuid");
             getName = burgClass.getMethod("getName");
+
+            // ✅ FIX: this must be inside the try, after burgClass exists
+            creditTreasury = burgClass.getMethod("creditTreasury", String.class, long.class);
 
             available = true;
         } catch (Throwable t) {
@@ -64,6 +70,26 @@ public final class BabHook {
             return Optional.of(new BurgInfo(name, mcfee, treasuryId));
         } catch (Throwable t) {
             return Optional.empty();
+        }
+    }
+
+    /**
+     * Credits the burg treasury ledger (NOT physical coins).
+     * Returns false if BaB isn't available, no burg at location, or reflection fails.
+     */
+    public boolean depositMcFee(Location loc, String currencyCode, long amount) {
+        if (!available || loc == null || currencyCode == null || amount <= 0) return false;
+        if (creditTreasury == null) return false;
+
+        try {
+            Object burg = getBurgAt.invoke(burgManager, loc);
+            if (burg == null) return false;
+
+            creditTreasury.invoke(burg, currencyCode.toUpperCase(), amount);
+            return true;
+
+        } catch (Throwable t) {
+            return false;
         }
     }
 

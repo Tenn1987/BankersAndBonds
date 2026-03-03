@@ -1,7 +1,7 @@
 package com.brandon.bankersandbonds.gui;
 
-import com.brandon.bankersandbonds.bab.BabHook;
-import com.brandon.bankersandbonds.mpc.MpcHook;
+import com.brandon.bankersandbonds.bank.BenchBankStorage;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
@@ -14,31 +14,44 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
+import java.util.Locale;
 
 public final class BankerGUI {
 
     public static final String TITLE = "Moneychanger Bench";
 
-    // Layout slots (visual only; logic uses PDC action tags)
-    public static final int SLOT_FROM     = 10;
-    public static final int SLOT_TO       = 12;
+    public static final int SLOT_TAB_EXCHANGE = 0;
+    public static final int SLOT_TAB_BANK     = 8;
+
     public static final int SLOT_AMOUNT   = 14;
     public static final int SLOT_QUOTE    = 16;
-    public static final int SLOT_EXCHANGE = 22;
     public static final int SLOT_CLOSE    = 26;
 
-    // Action keys
+    public static final int SLOT_FROM     = 10;
+    public static final int SLOT_TO       = 12;
+    public static final int SLOT_EXCHANGE = 22;
+
+    public static final int SLOT_DEPOSIT  = 20;
+    public static final int SLOT_WITHDRAW = 24;
+    public static final int SLOT_PRES     = 22;
+
+    public static final String ACT_TAB_EXCHANGE = "tab_exchange";
+    public static final String ACT_TAB_BANK = "tab_bank";
+
     public static final String ACT_FROM = "from";
     public static final String ACT_TO = "to";
     public static final String ACT_AMOUNT = "amount";
     public static final String ACT_EXCHANGE = "exchange";
+
+    public static final String ACT_DEPOSIT = "deposit";
+    public static final String ACT_WITHDRAW = "withdraw";
+
     public static final String ACT_CLOSE = "close";
 
     private BankerGUI() {}
 
     public static void open(Player player) {
-        Inventory inv = Bukkit.createInventory(null, 27, TITLE);
+        Inventory inv = Bukkit.createInventory(null, 27, Component.text(TITLE));
         player.openInventory(inv);
     }
 
@@ -46,73 +59,97 @@ public final class BankerGUI {
                               Inventory inv,
                               Player player,
                               BankerSession session,
-                              BabHook babHook,
-                              MpcHook mpcHook,
-                              double spreadPct,
-                              boolean requireBurg) {
+                              boolean mpcAvailable,
+                              String exchangeQuoteLine,
+                              List<String> exchangeLore,
+                              BenchBankStorage.BankMeta bankMeta,
+                              long bankBalance,
+                              long totalDeposits,
+                              boolean isPresident) {
 
         inv.clear();
 
-        inv.setItem(SLOT_FROM, button(plugin, Material.PAPER, "From",
-                List.of("§7" + session.fromCode, "§8Click to cycle"),
-                ACT_FROM));
+        inv.setItem(SLOT_TAB_EXCHANGE,
+                button(plugin,
+                        (session.mode == BankerSession.Mode.EXCHANGE ? Material.LIME_DYE : Material.GRAY_DYE),
+                        "Exchange",
+                        List.of("Money changing"),
+                        ACT_TAB_EXCHANGE));
 
-        inv.setItem(SLOT_TO, button(plugin, Material.MAP, "To",
-                List.of("§7" + session.toCode, "§8Click to cycle"),
-                ACT_TO));
+        inv.setItem(SLOT_TAB_BANK,
+                button(plugin,
+                        (session.mode == BankerSession.Mode.BANK ? Material.LIME_DYE : Material.GRAY_DYE),
+                        "Bank",
+                        List.of("Deposit / Withdraw"),
+                        ACT_TAB_BANK));
 
         inv.setItem(SLOT_AMOUNT, button(plugin, Material.GOLD_NUGGET, "Amount",
-                List.of("§7" + session.amount, "§8Click to change"),
+                List.of(String.valueOf(session.amount), "Click to change"),
                 ACT_AMOUNT));
 
-        // Quote
-        List<String> lore = new ArrayList<>();
+        if (session.mode == BankerSession.Mode.EXCHANGE) {
+            inv.setItem(SLOT_FROM, button(plugin, Material.PAPER, "From",
+                    List.of(session.fromCode, "Click to cycle"),
+                    ACT_FROM));
 
-        if (!mpcHook.isAvailable()) {
-            lore.add("§cMPC not available.");
-            lore.add("§7Install/enable MultiPolarCurrency.");
-            inv.setItem(SLOT_QUOTE, item(Material.BOOK, "Quote", lore));
-        } else {
-            Optional<BabHook.BurgInfo> bi = (babHook.isAvailable())
-                    ? babHook.burgInfoAt(player.getLocation())
-                    : Optional.empty();
+            inv.setItem(SLOT_TO, button(plugin, Material.MAP, "To",
+                    List.of(session.toCode, "Click to cycle"),
+                    ACT_TO));
 
-            double mcfee = bi.map(BabHook.BurgInfo::mcfeePct).orElse(0.0);
-
-            if (requireBurg && bi.isEmpty()) {
-                lore.add("§cMust be inside a burg.");
-                lore.add("§7(Official benches only)");
-                inv.setItem(SLOT_QUOTE, item(Material.BOOK, "Quote", lore));
+            if (!mpcAvailable) {
+                inv.setItem(SLOT_QUOTE, item(Material.BOOK, "Quote",
+                        List.of("MPC not available.", "Install/enable MultiPolarCurrency.")));
             } else {
-                double fromRate = mpcHook.rate(session.fromCode);
-                double toRate = mpcHook.rate(session.toCode);
+                List<String> lore = new ArrayList<>();
+                if (exchangeQuoteLine != null) lore.add(exchangeQuoteLine);
+                if (exchangeLore != null) lore.addAll(exchangeLore);
+                inv.setItem(SLOT_QUOTE, item(Material.BOOK, "Quote", lore));
+            }
 
-                if (fromRate <= 0 || toRate <= 0) {
-                    lore.add("§cRate unavailable.");
-                    inv.setItem(SLOT_QUOTE, item(Material.BOOK, "Quote", lore));
-                } else {
-                    double grossTo = (session.amount * fromRate) / toRate;
-                    double afterSpread = grossTo * (1.0 - spreadPct);
+            inv.setItem(SLOT_EXCHANGE, button(plugin, Material.LIME_WOOL, "Exchange",
+                    List.of("Click to execute"),
+                    ACT_EXCHANGE));
 
-                    long feeTo = (long) Math.floor(afterSpread * mcfee);
-                    long payout = (long) Math.floor(afterSpread - feeTo);
+        } else {
+            if (bankMeta == null) {
+                inv.setItem(SLOT_QUOTE, item(Material.BOOK, "Bank",
+                        List.of("No bank meta (bench not bound).", "Re-open the bench.")));
+            } else {
+                double ratio = (totalDeposits <= 0) ? 1.0 : ((double) bankMeta.reserves / (double) totalDeposits);
+                inv.setItem(SLOT_QUOTE, item(Material.BOOK, "Bank Status",
+                        List.of(
+                                bankMeta.name,
+                                "Currency: " + bankMeta.currency,
+                                "Your balance: " + bankBalance + " " + bankMeta.currency,
+                                "Reserves: " + bankMeta.reserves + " " + bankMeta.currency,
+                                "Reserve ratio: " + String.format(Locale.US, "%.2f", ratio),
+                                "Deposit APR: " + String.format(Locale.US, "%.1f%%", bankMeta.depositApr * 100.0)
+                        )));
+            }
 
-                    lore.add("§7" + session.amount + " " + session.fromCode + " §8→ §f" + payout + " " + session.toCode);
-                    lore.add("§7Spread: §f" + pct(spreadPct));
-                    lore.add("§7Civic mcfee: §f" + pct(mcfee));
-                    if (feeTo > 0 && mcfee > 0) lore.add("§7Tax: §f" + feeTo + " " + session.toCode);
+            inv.setItem(SLOT_DEPOSIT, button(plugin, Material.CHEST, "Deposit",
+                    List.of("Consumes your physical coins", "Credits bank balance"),
+                    ACT_DEPOSIT));
 
-                    inv.setItem(SLOT_QUOTE, item(Material.BOOK, "Quote", lore));
-                }
+            inv.setItem(SLOT_WITHDRAW, button(plugin, Material.DISPENSER, "Withdraw",
+                    List.of("Mints physical coins", "Only if reserves allow"),
+                    ACT_WITHDRAW));
+
+            if (isPresident && bankMeta != null) {
+                ItemStack pres = item(Material.GOLDEN_HELMET, "President Panel",
+                        List.of(
+                                "Left-click: +0.5% APR",
+                                "Right-click: -0.5% APR",
+                                "Low amt: " + bankMeta.lowReserveAmount,
+                                "Low ratio: " + String.format(Locale.US, "%.2f", bankMeta.lowReserveRatio)
+                        ));
+                tagAction(plugin, pres, "pres_panel");
+                inv.setItem(SLOT_PRES, pres);
             }
         }
 
-        inv.setItem(SLOT_EXCHANGE, button(plugin, Material.LIME_WOOL, "Exchange",
-                List.of("§7Click to execute"),
-                ACT_EXCHANGE));
-
         inv.setItem(SLOT_CLOSE, button(plugin, Material.BARRIER, "Close",
-                List.of("§7Click to close"),
+                List.of("Click to close"),
                 ACT_CLOSE));
     }
 
@@ -124,25 +161,34 @@ public final class BankerGUI {
         return meta.getPersistentDataContainer().get(key, PersistentDataType.STRING);
     }
 
-    private static String pct(double r) {
-        return String.format("%.1f%%", r * 100.0);
-    }
-
     private static ItemStack item(Material mat, String name, List<String> lore) {
         ItemStack it = new ItemStack(mat);
         ItemMeta meta = it.getItemMeta();
-        meta.setDisplayName("§e" + name);
-        meta.setLore(lore);
-        it.setItemMeta(meta);
+        if (meta != null) {
+            meta.displayName(Component.text("§e" + name));
+
+            if (lore != null && !lore.isEmpty()) {
+                List<Component> cl = new ArrayList<>();
+                for (String s : lore) cl.add(Component.text("§7" + s));
+                meta.lore(cl);
+            }
+            it.setItemMeta(meta);
+        }
         return it;
     }
 
     private static ItemStack button(JavaPlugin plugin, Material mat, String name, List<String> lore, String action) {
         ItemStack it = item(mat, name, lore);
+        tagAction(plugin, it, action);
+        return it;
+    }
+
+    private static void tagAction(JavaPlugin plugin, ItemStack it, String action) {
+        if (it == null) return;
         ItemMeta meta = it.getItemMeta();
+        if (meta == null) return;
         NamespacedKey key = new NamespacedKey(plugin, "bab_action");
         meta.getPersistentDataContainer().set(key, PersistentDataType.STRING, action);
         it.setItemMeta(meta);
-        return it;
     }
 }

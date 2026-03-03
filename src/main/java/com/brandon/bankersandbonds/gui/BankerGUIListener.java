@@ -1,18 +1,24 @@
 package com.brandon.bankersandbonds.gui;
 
 import com.brandon.bankersandbonds.bab.BabHook;
+import com.brandon.bankersandbonds.bank.BenchBankService;
+import com.brandon.bankersandbonds.bank.BenchBankStorage;
 import com.brandon.bankersandbonds.mpc.MpcHook;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
-import org.bukkit.event.inventory.*;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryCloseEvent;
+import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.inventory.InventoryView;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.UUID;
 
 public final class BankerGUIListener implements Listener {
 
@@ -20,41 +26,53 @@ public final class BankerGUIListener implements Listener {
     private final BankerSessionManager sessions;
     private final BabHook babHook;
     private final MpcHook mpcHook;
+    private final BenchBankService bank;
 
-    // v0.1.0 knobs
+    // player PDC fallbacks for robust context
+    private final NamespacedKey manageBenchIdKey;
+
+    // v0.1.0 knobs (exchange)
     private final double spreadPct = 0.10;    // banker spread
     private final boolean requireBurg = true; // official benches only
 
     // amount steps
-    private static final long[] AMOUNTS = new long[]{1, 5, 10, 25, 50, 64};
+    private static final long[] AMOUNTS = new long[]{1, 5, 10, 25, 50, 64, 100, 250};
 
     public BankerGUIListener(JavaPlugin plugin,
                              BankerSessionManager sessions,
                              BabHook babHook,
-                             MpcHook mpcHook) {
+                             MpcHook mpcHook,
+                             BenchBankService bank) {
         this.plugin = plugin;
         this.sessions = sessions;
         this.babHook = babHook;
         this.mpcHook = mpcHook;
+        this.bank = bank;
+
+        this.manageBenchIdKey = new NamespacedKey(plugin, "manage_bench_id");
     }
 
     private static boolean isBankerGui(InventoryView view) {
-        return view != null && BankerGUI.TITLE.equals(view.getTitle());
+        if (view == null) return false;
+        String plain = PlainTextComponentSerializer.plainText().serialize(view.title());
+        return plain != null && plain.contains("Moneychanger Bench");
     }
 
+    /**
+     * Render on open so the player never sees an empty top inventory.
+     *
+     * IMPORTANT: Hydrate bench context BEFORE rendering, otherwise we can render
+     * against a null/stale owner UUID which makes the bank appear "empty" and
+     * blocks the president panel.
+     */
     @EventHandler
     public void onOpen(InventoryOpenEvent e) {
-        if (!isBankerGui(e.getView())) return;
         if (!(e.getPlayer() instanceof Player p)) return;
+        if (!isBankerGui(e.getView())) return;
 
         BankerSession s = sessions.getOrCreate(p.getUniqueId(), defaultFrom(), defaultTo());
-        BankerGUI.render(plugin, e.getView().getTopInventory(), p, s, babHook, mpcHook, spreadPct, requireBurg);
-    }
-
-    @EventHandler
-    public void onDrag(InventoryDragEvent e) {
-        if (!isBankerGui(e.getView())) return;
-        e.setCancelled(true);
+        sessions.hydrateBenchFromPlayer(p, s);
+        render(e.getView(), p, s);
     }
 
     @EventHandler
@@ -62,7 +80,6 @@ public final class BankerGUIListener implements Listener {
         if (!isBankerGui(e.getView())) return;
         if (!(e.getWhoClicked() instanceof Player p)) return;
 
-        // Block interaction with the top inventory only
         if (e.getClickedInventory() == null ||
                 !e.getClickedInventory().equals(e.getView().getTopInventory())) {
             return;
@@ -74,26 +91,140 @@ public final class BankerGUIListener implements Listener {
         if (action == null) return;
 
         BankerSession s = sessions.getOrCreate(p.getUniqueId(), defaultFrom(), defaultTo());
+        sessions.hydrateBenchFromPlayer(p, s);
 
         switch (action) {
             case BankerGUI.ACT_CLOSE -> {
                 p.closeInventory();
                 return;
             }
+            case BankerGUI.ACT_TAB_EXCHANGE -> s.mode = BankerSession.Mode.EXCHANGE;
+            case BankerGUI.ACT_TAB_BANK -> {
+                s.mode = BankerSession.Mode.BANK;
+                sessions.hydrateBenchFromPlayer(p, s);
+            }
+
             case BankerGUI.ACT_FROM -> s.fromCode = cycleCurrency(s.fromCode);
             case BankerGUI.ACT_TO -> s.toCode = cycleCurrency(s.toCode);
             case BankerGUI.ACT_AMOUNT -> s.amount = cycleAmount(s.amount);
-            case BankerGUI.ACT_EXCHANGE -> execute(p, s);
-            default -> { return; }
+
+            case BankerGUI.ACT_EXCHANGE -> executeExchange(p, s);
+
+            case BankerGUI.ACT_DEPOSIT -> {
+                String benchId = requireBenchId(p, s);
+                if (benchId == null) return;
+                executeDeposit(p, s);
+            }
+            case BankerGUI.ACT_WITHDRAW -> {
+                String benchId = requireBenchId(p, s);
+                if (benchId == null) return;
+                executeWithdraw(p, s);
+            }
+
+            default -> {
+                // President slot (opens management GUI)
+                if (s.mode == BankerSession.Mode.BANK && e.getRawSlot() == BankerGUI.SLOT_PRES) {
+                    String benchId = requireBenchId(p, s);
+                    if (benchId == null) return;
+                    handlePresidentClick(p, s);
+                }
+            }
         }
 
-        BankerGUI.render(plugin, e.getView().getTopInventory(), p, s, babHook, mpcHook, spreadPct, requireBurg);
+        sessions.hydrateBenchFromPlayer(p, s);
+        render(e.getView(), p, s);
     }
 
     @EventHandler
     public void onClose(InventoryCloseEvent e) {
         if (!isBankerGui(e.getView())) return;
         sessions.clear(e.getPlayer().getUniqueId());
+        bank.save();
+    }
+
+    private void render(InventoryView view, Player p, BankerSession s) {
+        // Ensure bench context is present for the bank tab before we compute meta/president.
+        if (s.mode == BankerSession.Mode.BANK) {
+            sessions.hydrateBenchFromPlayer(p, s);
+        }
+
+        // Exchange quote precompute
+        String quoteLine = null;
+        List<String> quoteLore = new ArrayList<>();
+
+        if (mpcHook.isAvailable()) {
+            Optional<BabHook.BurgInfo> bi = (babHook.isAvailable())
+                    ? babHook.burgInfoAt(p.getLocation())
+                    : Optional.empty();
+
+            double mcfee = bi.map(BabHook.BurgInfo::mcfeePct).orElse(0.0);
+
+            if (requireBurg && bi.isEmpty()) {
+                quoteLore.add("§cMust be inside a burg.");
+                quoteLore.add("§7(Official benches only)");
+            } else {
+                double fromRate = mpcHook.rate(s.fromCode);
+                double toRate = mpcHook.rate(s.toCode);
+
+                if (fromRate <= 0 || toRate <= 0) {
+                    quoteLore.add("§cRate unavailable.");
+                } else {
+                    double grossTo = (s.amount * fromRate) / toRate;
+                    double afterSpread = grossTo * (1.0 - spreadPct);
+
+                    long feeTo = (long) Math.floor(afterSpread * mcfee);
+                    long payout = (long) Math.floor(afterSpread - feeTo);
+
+                    quoteLine = "§7" + s.amount + " " + s.fromCode + " §8→ §f" + payout + " " + s.toCode;
+                    quoteLore.add("§7Spread: §f" + pct(spreadPct));
+                    quoteLore.add("§7Civic mcfee: §f" + pct(mcfee));
+                    if (feeTo > 0 && mcfee > 0) quoteLore.add("§7Tax: §f" + feeTo + " " + s.toCode);
+                }
+            }
+        }
+
+        // Bank meta lookup
+        BenchBankStorage.BankMeta meta = null;
+        long bal = 0;
+        long total = 0;
+        boolean pres = false;
+
+        if (s.mode == BankerSession.Mode.BANK && s.benchId != null && !s.benchId.isBlank()) {
+            // Default currency: use FROM code if MPC available, else SHEKEL
+            String currencyDefault = (mpcHook.isAvailable() ? s.fromCode : "SHEKEL");
+            meta = bank.meta(s.benchId, s.benchOwnerUuid, currencyDefault, "Local Bank");
+            bal = bank.balance(s.benchId, p.getUniqueId());
+            total = bank.totalDeposits(s.benchId);
+            pres = bank.isPresident(meta, p.getUniqueId());
+        }
+
+        BankerGUI.render(plugin,
+                view.getTopInventory(),
+                p,
+                s,
+                mpcHook.isAvailable(),
+                quoteLine,
+                quoteLore,
+                meta,
+                bal,
+                total,
+                pres
+        );
+    }
+
+    /**
+     * Ensure we have a benchId + owner context for BANK actions.
+     * Returns null if no context can be found.
+     */
+    private String requireBenchId(Player p, BankerSession s) {
+        sessions.hydrateBenchFromPlayer(p, s);
+
+        if (s.benchId != null && !s.benchId.isBlank() && s.benchOwnerUuid != null) {
+            return s.benchId;
+        }
+
+        p.sendMessage("§cBench context missing. Re-open the bench.");
+        return null;
     }
 
     private String defaultFrom() {
@@ -124,79 +255,136 @@ public final class BankerGUIListener implements Listener {
         return AMOUNTS[0];
     }
 
-    private void execute(Player p, BankerSession s) {
+    private void executeExchange(Player p, BankerSession s) {
+
         if (!mpcHook.isAvailable()) {
-            p.sendMessage("§cMultiPolarCurrency is not available.");
+            p.sendMessage("§cMultiPolarCurrency not available.");
             return;
         }
 
-        Optional<BabHook.BurgInfo> burgInfoOpt = babHook.isAvailable()
+        if (s.amount <= 0) {
+            p.sendMessage("§cInvalid amount.");
+            return;
+        }
+
+        // Burg requirement
+        Optional<BabHook.BurgInfo> bi = babHook.isAvailable()
                 ? babHook.burgInfoAt(p.getLocation())
                 : Optional.empty();
 
-        if (requireBurg && burgInfoOpt.isEmpty()) {
-            p.sendMessage("§cYou must be inside a burg to use the banker.");
+        if (requireBurg && bi.isEmpty()) {
+            p.sendMessage("§cYou must be inside a burg to exchange currency.");
             return;
         }
 
-        double mcfee = burgInfoOpt.map(BabHook.BurgInfo::mcfeePct).orElse(0.0);
-        UUID treasuryId = burgInfoOpt.map(BabHook.BurgInfo::treasuryId).orElse(null);
+        double mcfee = bi.map(BabHook.BurgInfo::mcfeePct).orElse(0.0);
 
         double fromRate = mpcHook.rate(s.fromCode);
         double toRate = mpcHook.rate(s.toCode);
+
         if (fromRate <= 0 || toRate <= 0) {
-            p.sendMessage("§cRates unavailable right now.");
+            p.sendMessage("§cExchange rate unavailable.");
             return;
         }
 
-        // Convert: FROM -> reference -> TO
         double grossTo = (s.amount * fromRate) / toRate;
-
-        // Banker spread
         double afterSpread = grossTo * (1.0 - spreadPct);
 
-        // Civic fee (mcfee) charged in TO units
         long feeTo = (long) Math.floor(afterSpread * mcfee);
-
-        // Player payout in TO units
         long payout = (long) Math.floor(afterSpread - feeTo);
 
         if (payout <= 0) {
-            p.sendMessage("§cThat exchange would pay 0. Increase amount.");
+            p.sendMessage("§cExchange would result in zero payout.");
             return;
         }
 
-        // Take physical FROM
         long removed = mpcHook.removePhysical(p, s.fromCode, s.amount);
         if (removed < s.amount) {
-            if (removed > 0) mpcHook.givePhysical(p, s.fromCode, removed);
-            p.sendMessage("§cYou don't have enough " + s.fromCode + " coins.");
+            if (removed > 0) {
+                mpcHook.givePhysical(p, s.fromCode, removed);
+            }
+            p.sendMessage("§cYou don't have enough " + s.fromCode + ".");
             return;
         }
 
-        // Pay physical TO
         boolean paid = mpcHook.givePhysical(p, s.toCode, payout);
         if (!paid) {
-            // rollback
+            // refund
             mpcHook.givePhysical(p, s.fromCode, s.amount);
-            p.sendMessage("§cCould not pay out " + s.toCode + " (currency missing?).");
+            p.sendMessage("§cFailed to mint payout.");
             return;
         }
 
-        // Deposit civic fee to burg treasury (already converted into TO currency)
-        if (feeTo > 0 && treasuryId != null) {
-            boolean ok = mpcHook.depositWallet(treasuryId, s.toCode, feeTo);
+
+// ✅ TAX CREDIT HERE
+        if (feeTo > 0 && mcfee > 0) {
+            boolean ok = babHook.depositMcFee(p.getLocation(), s.toCode, feeTo);
             if (!ok) {
-                // Do not let taxes vanish; refund as extra payout
-                mpcHook.givePhysical(p, s.toCode, feeTo);
-                p.sendMessage("§eWarning: treasury deposit failed; refunded civic fee to you.");
+                plugin.getLogger().warning("Failed to credit burg treasury.");
             }
         }
 
         p.sendMessage("§aExchanged §f" + s.amount + " " + s.fromCode +
-                " §afor §f" + payout + " " + s.toCode + "§a.");
-        if (feeTo > 0 && mcfee > 0) {
-            p.sendMessage("§7Civic mcfee paid: §f" + feeTo + " " + s.toCode + "§7.");
+                " §a→ §f" + payout + " " + s.toCode + "§a.");
+
+        p.sendMessage("§aExchanged §f" + s.amount + " " + s.fromCode +
+                " §a→ §f" + payout + " " + s.toCode + "§a.");
+    }
+
+    private void executeDeposit(Player p, BankerSession s) {
+        sessions.hydrateBenchFromPlayer(p, s);
+        if (s.benchId == null || s.benchId.isBlank() || s.benchOwnerUuid == null) {
+            p.sendMessage("§cBench context missing. Re-open the bench.");
+            return;
         }
+
+        BenchBankStorage.BankMeta meta = bank.meta(s.benchId, s.benchOwnerUuid, s.fromCode, "Local Bank");
+        if (meta.president == null && s.benchOwnerUuid != null) meta.president = s.benchOwnerUuid;
+
+        bank.deposit(p, s.benchId, meta, s.amount);
+    }
+
+    private void executeWithdraw(Player p, BankerSession s) {
+        sessions.hydrateBenchFromPlayer(p, s);
+        if (s.benchId == null || s.benchId.isBlank() || s.benchOwnerUuid == null) {
+            p.sendMessage("§cBench context missing. Re-open the bench.");
+            return;
+        }
+
+        BenchBankStorage.BankMeta meta = bank.meta(s.benchId, s.benchOwnerUuid, s.fromCode, "Local Bank");
+        if (meta.president == null && s.benchOwnerUuid != null) meta.president = s.benchOwnerUuid;
+
+        bank.withdraw(p, s.benchId, meta, s.amount);
+    }
+
+    private void handlePresidentClick(Player p, BankerSession s) {
+        sessions.hydrateBenchFromPlayer(p, s);
+        if (s.benchId == null || s.benchId.isBlank() || s.benchOwnerUuid == null) {
+            p.sendMessage("§cBench context missing. Re-open the bench.");
+            return;
+        }
+
+        BenchBankStorage.BankMeta meta =
+                bank.meta(s.benchId, s.benchOwnerUuid, s.fromCode, "Local Bank");
+
+        if (!bank.isPresident(meta, p.getUniqueId())) {
+            p.sendMessage("§cYou are not the bank president.");
+            return;
+        }
+
+        // Persist manage context for the management GUI
+        p.getPersistentDataContainer().set(manageBenchIdKey, PersistentDataType.STRING, s.benchId);
+
+        // Open management GUI (prefer overload with benchId if present)
+        try {
+            BankManagementGUI.class.getMethod("open", Player.class, String.class).invoke(null, p, s.benchId);
+        } catch (Throwable ignored) {
+            BankManagementGUI.setManageBenchId(plugin, p, s.benchId);
+            BankManagementGUI.open(p);
+        }
+    }
+
+    private static String pct(double r) {
+        return String.format("%.1f%%", r * 100.0);
     }
 }

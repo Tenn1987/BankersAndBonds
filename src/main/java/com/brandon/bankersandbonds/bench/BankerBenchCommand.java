@@ -19,11 +19,13 @@ public final class BankerBenchCommand implements CommandExecutor {
     private final JavaPlugin plugin;
     private final NamespacedKey benchKey;
     private final NamespacedKey benchIdKey;
+    private final NamespacedKey benchOwnerKey;
 
     public BankerBenchCommand(JavaPlugin plugin, NamespacedKey benchKey, NamespacedKey benchIdKey) {
         this.plugin = plugin;
         this.benchKey = benchKey;
         this.benchIdKey = benchIdKey;
+        this.benchOwnerKey = new NamespacedKey(plugin, "bench_owner");
     }
 
     @Override
@@ -52,15 +54,24 @@ public final class BankerBenchCommand implements CommandExecutor {
 
         if (sub.equals("create")) {
             pdc.set(benchKey, PersistentDataType.BYTE, (byte) 1);
-            pdc.set(benchIdKey, PersistentDataType.STRING, UUID.randomUUID().toString());
+
+            String benchId = pdc.get(benchIdKey, PersistentDataType.STRING);
+            if (benchId == null || benchId.isBlank()) {
+                benchId = UUID.randomUUID().toString();
+                pdc.set(benchIdKey, PersistentDataType.STRING, benchId);
+            }
+
+            pdc.set(benchOwnerKey, PersistentDataType.STRING, p.getUniqueId().toString());
+
             tile.update(true);
-            p.sendMessage("§aBanker bench created.");
+            p.sendMessage("§aBanker bench created. §7ID: §f" + benchId);
             return true;
         }
 
         if (sub.equals("remove")) {
             pdc.remove(benchKey);
             pdc.remove(benchIdKey);
+            pdc.remove(benchOwnerKey);
             tile.update(true);
             p.sendMessage("§cBanker bench removed.");
             return true;

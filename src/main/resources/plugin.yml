@@ -1,5 +1,5 @@
 name: BankersAndBonds
-version: 0.0.3
+version: 0.0.6
 main: com.brandon.bankersandbonds.BankersAndBondsPlugin
 api-version: 1.21
 author: Brandon
