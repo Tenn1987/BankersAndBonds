@@ -32,8 +32,9 @@ public final class BankerGUIListener implements Listener {
     private final NamespacedKey manageBenchIdKey;
 
     // v0.1.0 knobs (exchange)
-    private final double spreadPct = 0.10;    // banker spread
-    private final boolean requireBurg = true; // official benches only
+    private final double spreadPct = 0.10;       // banker spread
+    private final boolean requireBurg = true;    // official benches only
+    private final double pressureDivisor = 10000.0; // reference-value trade pressure scale
 
     // amount steps
     private static final long[] AMOUNTS = new long[]{1, 5, 10, 25, 50, 64, 100, 250};
@@ -163,22 +164,30 @@ public final class BankerGUIListener implements Listener {
                 quoteLore.add("§cMust be inside a burg.");
                 quoteLore.add("§7(Official benches only)");
             } else {
-                double fromRate = mpcHook.rate(s.fromCode);
-                double toRate = mpcHook.rate(s.toCode);
-
-                if (fromRate <= 0 || toRate <= 0) {
-                    quoteLore.add("§cRate unavailable.");
+                if (s.fromCode.equalsIgnoreCase(s.toCode)) {
+                    quoteLore.add("§cChoose two different currencies.");
                 } else {
-                    double grossTo = (s.amount * fromRate) / toRate;
-                    double afterSpread = grossTo * (1.0 - spreadPct);
+                    double fromRate = mpcHook.rate(s.fromCode);
+                    double toRate = mpcHook.rate(s.toCode);
 
-                    long feeTo = (long) Math.floor(afterSpread * mcfee);
-                    long payout = (long) Math.floor(afterSpread - feeTo);
+                    if (fromRate <= 0 || toRate <= 0) {
+                        quoteLore.add("§cRate unavailable.");
+                    } else {
+                        double grossTo = (s.amount * fromRate) / toRate;
+                        double afterSpread = grossTo * (1.0 - spreadPct);
 
-                    quoteLine = "§7" + s.amount + " " + s.fromCode + " §8→ §f" + payout + " " + s.toCode;
-                    quoteLore.add("§7Spread: §f" + pct(spreadPct));
-                    quoteLore.add("§7Civic mcfee: §f" + pct(mcfee));
-                    if (feeTo > 0 && mcfee > 0) quoteLore.add("§7Tax: §f" + feeTo + " " + s.toCode);
+                        long feeTo = (long) Math.floor(afterSpread * mcfee);
+                        long payout = (long) Math.floor(afterSpread - feeTo);
+
+                        quoteLine = "§7" + s.amount + " " + s.fromCode
+                                + " §8→ §f" + payout + " " + s.toCode;
+                        quoteLore.add("§7Spread: §f" + pct(spreadPct));
+                        quoteLore.add("§7Civic mcfee: §f" + pct(mcfee));
+
+                        if (feeTo > 0 && mcfee > 0) {
+                            quoteLore.add("§7Tax: §f" + feeTo + " " + s.toCode);
+                        }
+                    }
                 }
             }
         }
@@ -267,6 +276,11 @@ public final class BankerGUIListener implements Listener {
             return;
         }
 
+        if (s.fromCode.equalsIgnoreCase(s.toCode)) {
+            p.sendMessage("§cYou cannot exchange a currency for itself.");
+            return;
+        }
+
         // Burg requirement
         Optional<BabHook.BurgInfo> bi = babHook.isAvailable()
                 ? babHook.burgInfoAt(p.getLocation())
@@ -303,32 +317,68 @@ public final class BankerGUIListener implements Listener {
             if (removed > 0) {
                 mpcHook.givePhysical(p, s.fromCode, removed);
             }
+
             p.sendMessage("§cYou don't have enough " + s.fromCode + ".");
             return;
         }
 
         boolean paid = mpcHook.givePhysical(p, s.toCode, payout);
         if (!paid) {
-            // refund
+            // Refund original currency
             mpcHook.givePhysical(p, s.fromCode, s.amount);
             p.sendMessage("§cFailed to mint payout.");
             return;
         }
 
-
-// ✅ TAX CREDIT HERE
+        // Credit the civic treasury.
         if (feeTo > 0 && mcfee > 0) {
-            boolean ok = babHook.depositMcFee(p.getLocation(), s.toCode, feeTo);
+            boolean ok = babHook.depositMcFee(
+                    p.getLocation(),
+                    s.toCode,
+                    feeTo
+            );
+
             if (!ok) {
                 plugin.getLogger().warning("Failed to credit burg treasury.");
             }
         }
 
-        p.sendMessage("§aExchanged §f" + s.amount + " " + s.fromCode +
-                " §a→ §f" + payout + " " + s.toCode + "§a.");
+        /*
+         * Record the trade's economic value.
+         *
+         * BankersAndBonds reports the value traded in reference units.
+         * MultiPolarCurrency decides how that affects exchange rates.
+         */
+        double referenceTradeValue = s.amount * fromRate;
 
-        p.sendMessage("§aExchanged §f" + s.amount + " " + s.fromCode +
-                " §a→ §f" + payout + " " + s.toCode + "§a.");
+        boolean sellPressureRecorded = mpcHook.recordPressure(
+                s.fromCode,
+                -referenceTradeValue
+        );
+
+        boolean buyPressureRecorded = mpcHook.recordPressure(
+                s.toCode,
+                referenceTradeValue
+        );
+
+        if (!sellPressureRecorded || !buyPressureRecorded) {
+            plugin.getLogger().warning(
+                    "Exchange completed, but forex pressure was not fully recorded: "
+                            + s.fromCode + " -> " + s.toCode
+            );
+        }
+
+        p.sendMessage(
+                "§aExchanged §f"
+                        + s.amount
+                        + " "
+                        + s.fromCode
+                        + " §a→ §f"
+                        + payout
+                        + " "
+                        + s.toCode
+                        + "§a."
+        );
     }
 
     private void executeDeposit(Player p, BankerSession s) {
