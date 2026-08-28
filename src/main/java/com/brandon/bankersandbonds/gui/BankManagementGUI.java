@@ -23,11 +23,13 @@ public final class BankManagementGUI {
     public static final int SLOT_RENAME = 11;
     public static final int SLOT_APR    = 13;
     public static final int SLOT_ALERTS = 15;
+    public static final int SLOT_SPREAD = 17;
     public static final int SLOT_BACK   = 22;
 
     public static final String ACT_RENAME = "mgmt_rename";
     public static final String ACT_APR = "mgmt_apr";
     public static final String ACT_ALERTS = "mgmt_alerts";
+    public static final String ACT_SPREAD = "mgmt_spread";
     public static final String ACT_BACK = "mgmt_back";
 
     private BankManagementGUI() {}
@@ -53,7 +55,8 @@ public final class BankManagementGUI {
             return;
         }
 
-        double ratio = (totalDeposits <= 0) ? 1.0 : ((double) meta.reserves / (double) totalDeposits);
+        long nativeReserves = meta.reserve(meta.currency);
+        double ratio = (totalDeposits <= 0) ? 1.0 : ((double) nativeReserves / (double) totalDeposits);
 
         // Rename
         inv.setItem(SLOT_RENAME, button(plugin, Material.NAME_TAG, "Rename Bank", List.of(
@@ -77,10 +80,20 @@ public final class BankManagementGUI {
                 "Shift-left: +0.05 ratio",
                 "Shift-right: -0.05 ratio",
                 " ",
-                "Reserves now: " + meta.reserves + " " + meta.currency,
+                "Native reserves: " + nativeReserves + " " + meta.currency,
+                "FX currencies held: " + meta.reserves.size(),
                 "Deposits total: " + totalDeposits + " " + meta.currency,
                 "Reserve ratio: " + String.format(Locale.US, "%.2f", ratio)
         ), ACT_ALERTS));
+
+
+        // Exchange spread control
+        inv.setItem(SLOT_SPREAD, button(plugin, Material.EMERALD, "Exchange Spread", List.of(
+                "Current: " + String.format(Locale.US, "%.1f%%", meta.spreadPct * 100.0),
+                "Left-click: +1.0%",
+                "Right-click: -1.0%",
+                "Range: 0% to 50%"
+        ), ACT_SPREAD));
 
         // Back
         inv.setItem(SLOT_BACK, button(plugin, Material.ARROW, "Back", List.of(

@@ -32,7 +32,6 @@ public final class BankerGUIListener implements Listener {
     private final NamespacedKey manageBenchIdKey;
 
     // v0.1.0 knobs (exchange)
-    private final double spreadPct = 0.10;       // banker spread
     private final boolean requireBurg = true;    // official benches only
     private final double pressureDivisor = 10000.0; // reference-value trade pressure scale
 
@@ -149,6 +148,22 @@ public final class BankerGUIListener implements Listener {
             sessions.hydrateBenchFromPlayer(p, s);
         }
 
+        // Resolve the physical bench bank for both tabs.
+        BenchBankStorage.BankMeta meta = null;
+        long bal = 0;
+        long total = 0;
+        boolean pres = false;
+
+        if (s.benchId != null && !s.benchId.isBlank()) {
+            String currencyDefault = mpcHook.isAvailable() ? s.fromCode : "SHEKEL";
+            meta = bank.meta(s.benchId, s.benchOwnerUuid, currencyDefault, "Local Bank");
+            bal = bank.balance(s.benchId, p.getUniqueId());
+            total = bank.totalDeposits(s.benchId);
+            pres = bank.isPresident(meta, p.getUniqueId());
+        }
+
+        double bankSpread = meta == null ? 0.10 : meta.spreadPct;
+
         // Exchange quote precompute
         String quoteLine = null;
         List<String> quoteLore = new ArrayList<>();
@@ -174,14 +189,14 @@ public final class BankerGUIListener implements Listener {
                         quoteLore.add("§cRate unavailable.");
                     } else {
                         double grossTo = (s.amount * fromRate) / toRate;
-                        double afterSpread = grossTo * (1.0 - spreadPct);
+                        double afterSpread = grossTo * (1.0 - bankSpread);
 
                         long feeTo = (long) Math.floor(afterSpread * mcfee);
                         long payout = (long) Math.floor(afterSpread - feeTo);
 
                         quoteLine = "§7" + s.amount + " " + s.fromCode
                                 + " §8→ §f" + payout + " " + s.toCode;
-                        quoteLore.add("§7Spread: §f" + pct(spreadPct));
+                        quoteLore.add("§7Spread: §f" + pct(bankSpread));
                         quoteLore.add("§7Civic mcfee: §f" + pct(mcfee));
 
                         if (feeTo > 0 && mcfee > 0) {
@@ -190,21 +205,6 @@ public final class BankerGUIListener implements Listener {
                     }
                 }
             }
-        }
-
-        // Bank meta lookup
-        BenchBankStorage.BankMeta meta = null;
-        long bal = 0;
-        long total = 0;
-        boolean pres = false;
-
-        if (s.mode == BankerSession.Mode.BANK && s.benchId != null && !s.benchId.isBlank()) {
-            // Default currency: use FROM code if MPC available, else SHEKEL
-            String currencyDefault = (mpcHook.isAvailable() ? s.fromCode : "SHEKEL");
-            meta = bank.meta(s.benchId, s.benchOwnerUuid, currencyDefault, "Local Bank");
-            bal = bank.balance(s.benchId, p.getUniqueId());
-            total = bank.totalDeposits(s.benchId);
-            pres = bank.isPresident(meta, p.getUniqueId());
         }
 
         BankerGUI.render(plugin,
@@ -281,6 +281,20 @@ public final class BankerGUIListener implements Listener {
             return;
         }
 
+        sessions.hydrateBenchFromPlayer(p, s);
+        if (s.benchId == null || s.benchId.isBlank() || s.benchOwnerUuid == null) {
+            p.sendMessage("§cBench context missing. Re-open the bench.");
+            return;
+        }
+
+        BenchBankStorage.BankMeta meta = bank.meta(
+                s.benchId,
+                s.benchOwnerUuid,
+                s.fromCode,
+                "Local Bank"
+        );
+        double bankSpread = meta.spreadPct;
+
         // Burg requirement
         Optional<BabHook.BurgInfo> bi = babHook.isAvailable()
                 ? babHook.burgInfoAt(p.getLocation())
@@ -302,13 +316,22 @@ public final class BankerGUIListener implements Listener {
         }
 
         double grossTo = (s.amount * fromRate) / toRate;
-        double afterSpread = grossTo * (1.0 - spreadPct);
+        double afterSpread = grossTo * (1.0 - bankSpread);
 
         long feeTo = (long) Math.floor(afterSpread * mcfee);
         long payout = (long) Math.floor(afterSpread - feeTo);
 
         if (payout <= 0) {
             p.sendMessage("§cExchange would result in zero payout.");
+            return;
+        }
+
+        long reserveRequired = payout + feeTo;
+        long availableReserve = meta.reserve(s.toCode);
+        if (availableReserve < reserveRequired) {
+            p.sendMessage("§cThis bank has only §f" + availableReserve + " "
+                    + s.toCode + "§c available; this trade requires §f"
+                    + reserveRequired + " " + s.toCode + "§c.");
             return;
         }
 
@@ -322,15 +345,21 @@ public final class BankerGUIListener implements Listener {
             return;
         }
 
-        boolean paid = mpcHook.givePhysical(p, s.toCode, payout);
-        if (!paid) {
-            // Refund original currency
+        if (!bank.removeReserve(s.benchId, s.toCode, reserveRequired)) {
             mpcHook.givePhysical(p, s.fromCode, s.amount);
-            p.sendMessage("§cFailed to mint payout.");
+            p.sendMessage("§cThe bank reserve changed before the trade completed.");
             return;
         }
 
-        // Credit the civic treasury.
+        boolean paid = mpcHook.givePhysical(p, s.toCode, payout);
+        if (!paid) {
+            bank.addReserve(s.benchId, s.toCode, reserveRequired);
+            mpcHook.givePhysical(p, s.fromCode, s.amount);
+            p.sendMessage("§cFailed to create payout.");
+            return;
+        }
+
+        long creditedFee = 0L;
         if (feeTo > 0 && mcfee > 0) {
             boolean ok = babHook.depositMcFee(
                     p.getLocation(),
@@ -338,10 +367,16 @@ public final class BankerGUIListener implements Listener {
                     feeTo
             );
 
-            if (!ok) {
-                plugin.getLogger().warning("Failed to credit burg treasury.");
+            if (ok) {
+                creditedFee = feeTo;
+            } else {
+                bank.addReserve(s.benchId, s.toCode, feeTo);
+                plugin.getLogger().warning("Failed to credit burg treasury; fee returned to bank reserve.");
             }
         }
+
+        bank.addReserve(s.benchId, s.fromCode, s.amount);
+        bank.save();
 
         /*
          * Record the trade's economic value.
@@ -377,7 +412,9 @@ public final class BankerGUIListener implements Listener {
                         + payout
                         + " "
                         + s.toCode
-                        + "§a."
+                        + "§a at a §f"
+                        + pct(bankSpread)
+                        + "§a spread."
         );
     }
 
