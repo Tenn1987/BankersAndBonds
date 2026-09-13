@@ -25,7 +25,7 @@ public final class BenchBankStorage {
     public static final class Data {
         // benchId -> bank meta
         public final Map<String, BankMeta> meta = new HashMap<>();
-        // benchId -> playerUuid -> balance
+        // benchId -> playerUuid -> native-currency deposit balance
         public final Map<String, Map<UUID, Long>> balances = new HashMap<>();
     }
 
@@ -34,11 +34,41 @@ public final class BenchBankStorage {
         public String currency = "SHEKEL";
         public String name = "Local Bank";
 
-        public long reserves = 0;
+        // Currency code -> units physically held by this bench bank.
+        public final Map<String, Long> reserves = new HashMap<>();
 
         public double depositApr = 0.02;      // 0..0.10
-        public long lowReserveAmount = 200;   // warn if reserves < this
-        public double lowReserveRatio = 0.25; // warn if reserves/totalDeposits < this
+        public double spreadPct = 0.10;      // 0..0.50
+        public long lowReserveAmount = 200;   // native reserve warning threshold
+        public double lowReserveRatio = 0.25; // native reserves/native deposits
+
+        public long reserve(String code) {
+            String normalized = normalizeCode(code);
+            if (normalized == null) return 0L;
+            return Math.max(0L, reserves.getOrDefault(normalized, 0L));
+        }
+
+        public void addReserve(String code, long units) {
+            String normalized = normalizeCode(code);
+            if (normalized == null || units <= 0L) return;
+            reserves.merge(normalized, units, BenchBankStorage::safeAdd);
+        }
+
+        public boolean removeReserve(String code, long units) {
+            String normalized = normalizeCode(code);
+            if (normalized == null || units <= 0L) return false;
+
+            long current = reserve(normalized);
+            if (current < units) return false;
+
+            long next = current - units;
+            if (next == 0L) {
+                reserves.remove(normalized);
+            } else {
+                reserves.put(normalized, next);
+            }
+            return true;
+        }
     }
 
     public Data load() {
@@ -55,17 +85,71 @@ public final class BenchBankStorage {
 
                 BankMeta m = new BankMeta();
                 m.name = b.getString("name", "Local Bank");
-                m.currency = b.getString("currency", "SHEKEL").toUpperCase(Locale.ROOT);
-                m.reserves = b.getLong("reserves", 0L);
+                m.currency = Optional.ofNullable(normalizeCode(
+                        b.getString("currency", "SHEKEL")
+                )).orElse("SHEKEL");
+
+                // New format:
+                // reserves:
+                //   SHEKEL: 2563
+                //   $: 97
+                ConfigurationSection reserveSection =
+                        b.getConfigurationSection("reserves");
+
+                if (reserveSection != null) {
+                    for (String code : reserveSection.getKeys(false)) {
+                        String normalized = normalizeCode(code);
+                        if (normalized == null) continue;
+
+                        long amount = Math.max(
+                                0L,
+                                reserveSection.getLong(code, 0L)
+                        );
+                        if (amount > 0L) {
+                            m.reserves.put(normalized, amount);
+                        }
+                    }
+                } else {
+                    // Legacy format:
+                    // reserves: 2563
+                    // Treat the scalar as the native-currency reserve.
+                    long legacyReserve = Math.max(
+                            0L,
+                            b.getLong("reserves", 0L)
+                    );
+                    if (legacyReserve > 0L) {
+                        m.reserves.put(m.currency, legacyReserve);
+                    }
+                }
 
                 String pres = b.getString("president", null);
                 if (pres != null && !pres.isBlank()) {
-                    try { m.president = UUID.fromString(pres); } catch (Exception ignored) {}
+                    try {
+                        m.president = UUID.fromString(pres);
+                    } catch (IllegalArgumentException ignored) {
+                        // Leave president unset if stored UUID is invalid.
+                    }
                 }
 
-                m.depositApr = clamp(b.getDouble("depositApr", 0.02), 0.0, 0.10);
-                m.lowReserveAmount = Math.max(0, b.getLong("lowReserveAmount", 200L));
-                m.lowReserveRatio = clamp(b.getDouble("lowReserveRatio", 0.25), 0.0, 1.0);
+                m.depositApr = clamp(
+                        b.getDouble("depositApr", 0.02),
+                        0.0,
+                        0.10
+                );
+                m.spreadPct = clamp(
+                        b.getDouble("spreadPct", 0.10),
+                        0.0,
+                        0.50
+                );
+                m.lowReserveAmount = Math.max(
+                        0L,
+                        b.getLong("lowReserveAmount", 200L)
+                );
+                m.lowReserveRatio = clamp(
+                        b.getDouble("lowReserveRatio", 0.25),
+                        0.0,
+                        1.0
+                );
 
                 d.meta.put(benchId, m);
             }
@@ -82,8 +166,10 @@ public final class BenchBankStorage {
                     try {
                         UUID pu = UUID.fromString(pid);
                         long bal = b.getLong(pid, 0L);
-                        if (bal > 0) map.put(pu, bal);
-                    } catch (Exception ignored) {}
+                        if (bal > 0L) map.put(pu, bal);
+                    } catch (IllegalArgumentException ignored) {
+                        // Ignore malformed account UUIDs.
+                    }
                 }
                 d.balances.put(benchId, map);
             }
@@ -99,11 +185,29 @@ public final class BenchBankStorage {
         for (Map.Entry<String, BankMeta> e : d.meta.entrySet()) {
             ConfigurationSection b = ms.createSection(e.getKey());
             BankMeta m = e.getValue();
+
             b.set("name", m.name);
             b.set("currency", m.currency);
-            b.set("reserves", m.reserves);
-            b.set("president", m.president == null ? null : m.president.toString());
+
+            ConfigurationSection reserveSection =
+                    b.createSection("reserves");
+
+            List<String> codes = new ArrayList<>(m.reserves.keySet());
+            codes.sort(String.CASE_INSENSITIVE_ORDER);
+
+            for (String code : codes) {
+                long amount = m.reserve(code);
+                if (amount > 0L) {
+                    reserveSection.set(code, amount);
+                }
+            }
+
+            b.set(
+                    "president",
+                    m.president == null ? null : m.president.toString()
+            );
             b.set("depositApr", m.depositApr);
+            b.set("spreadPct", m.spreadPct);
             b.set("lowReserveAmount", m.lowReserveAmount);
             b.set("lowReserveRatio", m.lowReserveRatio);
         }
@@ -112,14 +216,32 @@ public final class BenchBankStorage {
         for (Map.Entry<String, Map<UUID, Long>> e : d.balances.entrySet()) {
             ConfigurationSection b = bs.createSection(e.getKey());
             for (Map.Entry<UUID, Long> be : e.getValue().entrySet()) {
-                b.set(be.getKey().toString(), be.getValue());
+                long balance = be.getValue() == null ? 0L : be.getValue();
+                if (balance > 0L) {
+                    b.set(be.getKey().toString(), balance);
+                }
             }
         }
 
         try {
             yml.save(file);
         } catch (IOException ex) {
-            plugin.getLogger().severe("Failed to save bench_banks.yml: " + ex.getMessage());
+            plugin.getLogger().severe(
+                    "Failed to save bench_banks.yml: " + ex.getMessage()
+            );
+        }
+    }
+
+    private static String normalizeCode(String code) {
+        if (code == null || code.isBlank()) return null;
+        return code.trim().toUpperCase(Locale.ROOT);
+    }
+
+    private static long safeAdd(long left, long right) {
+        try {
+            return Math.addExact(left, right);
+        } catch (ArithmeticException ex) {
+            return Long.MAX_VALUE;
         }
     }
 

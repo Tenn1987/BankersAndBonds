@@ -21,19 +21,19 @@ public final class BankerGUI {
     public static final String TITLE = "Moneychanger Bench";
 
     public static final int SLOT_TAB_EXCHANGE = 0;
-    public static final int SLOT_TAB_BANK     = 8;
+    public static final int SLOT_TAB_BANK = 8;
 
-    public static final int SLOT_AMOUNT   = 14;
-    public static final int SLOT_QUOTE    = 16;
-    public static final int SLOT_CLOSE    = 26;
+    public static final int SLOT_AMOUNT = 14;
+    public static final int SLOT_QUOTE = 16;
+    public static final int SLOT_CLOSE = 26;
 
-    public static final int SLOT_FROM     = 10;
-    public static final int SLOT_TO       = 12;
+    public static final int SLOT_FROM = 10;
+    public static final int SLOT_TO = 12;
     public static final int SLOT_EXCHANGE = 22;
 
-    public static final int SLOT_DEPOSIT  = 20;
+    public static final int SLOT_DEPOSIT = 20;
     public static final int SLOT_WITHDRAW = 24;
-    public static final int SLOT_PRES     = 22;
+    public static final int SLOT_PRES = 22;
 
     public static final String ACT_TAB_EXCHANGE = "tab_exchange";
     public static final String ACT_TAB_BANK = "tab_bank";
@@ -48,7 +48,8 @@ public final class BankerGUI {
 
     public static final String ACT_CLOSE = "close";
 
-    private BankerGUI() {}
+    private BankerGUI() {
+    }
 
     public static void open(Player player) {
         Inventory inv = Bukkit.createInventory(null, 27, Component.text(TITLE));
@@ -115,15 +116,18 @@ public final class BankerGUI {
                 inv.setItem(SLOT_QUOTE, item(Material.BOOK, "Bank",
                         List.of("No bank meta (bench not bound).", "Re-open the bench.")));
             } else {
-                double ratio = (totalDeposits <= 0) ? 1.0 : ((double) bankMeta.reserves / (double) totalDeposits);
+                long nativeReserves = bankMeta.reserve(bankMeta.currency);
+                double ratio = (totalDeposits <= 0) ? 1.0 : ((double) nativeReserves / (double) totalDeposits);
                 inv.setItem(SLOT_QUOTE, item(Material.BOOK, "Bank Status",
                         List.of(
                                 bankMeta.name,
                                 "Currency: " + bankMeta.currency,
                                 "Your balance: " + bankBalance + " " + bankMeta.currency,
-                                "Reserves: " + bankMeta.reserves + " " + bankMeta.currency,
+                                "Native reserves: " + nativeReserves + " " + bankMeta.currency,
+                                "FX currencies held: " + bankMeta.reserves.size(),
                                 "Reserve ratio: " + String.format(Locale.US, "%.2f", ratio),
-                                "Deposit APR: " + String.format(Locale.US, "%.1f%%", bankMeta.depositApr * 100.0)
+                                "Deposit APR: " + String.format(Locale.US, "%.1f%%", bankMeta.depositApr * 100.0),
+                                "Exchange spread: " + String.format(Locale.US, "%.1f%%", bankMeta.spreadPct * 100.0)
                         )));
             }
 

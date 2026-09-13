@@ -21,7 +21,11 @@ public final class BankManagementGUIListener implements Listener {
     private final BankerSessionManager sessions;
     private final BenchBankService bank;
 
-    public BankManagementGUIListener(JavaPlugin plugin, BankerSessionManager sessions, BenchBankService bank) {
+    public BankManagementGUIListener(
+            JavaPlugin plugin,
+            BankerSessionManager sessions,
+            BenchBankService bank
+    ) {
         this.plugin = plugin;
         this.sessions = sessions;
         this.bank = bank;
@@ -29,156 +33,253 @@ public final class BankManagementGUIListener implements Listener {
 
     private static boolean isMgmtGui(InventoryView view) {
         if (view == null) return false;
-        String plain = PlainTextComponentSerializer.plainText().serialize(view.title());
+        String plain = PlainTextComponentSerializer.plainText()
+                .serialize(view.title());
         return BankManagementGUI.TITLE.equals(plain);
     }
 
     private static boolean isNameGui(InventoryView view) {
         if (view == null) return false;
-        String plain = PlainTextComponentSerializer.plainText().serialize(view.title());
+        String plain = PlainTextComponentSerializer.plainText()
+                .serialize(view.title());
         return BankNameAnvilUI.TITLE.equals(plain);
     }
 
     @EventHandler
-    public void onDrag(InventoryDragEvent e) {
-        if (isMgmtGui(e.getView()) || isNameGui(e.getView())) e.setCancelled(true);
+    public void onDrag(InventoryDragEvent event) {
+        if (isMgmtGui(event.getView()) || isNameGui(event.getView())) {
+            event.setCancelled(true);
+        }
     }
 
     @EventHandler
-    public void onMgmtOpen(InventoryOpenEvent e) {
-        if (!isMgmtGui(e.getView())) return;
-        if (!(e.getPlayer() instanceof Player p)) return;
+    public void onMgmtOpen(InventoryOpenEvent event) {
+        if (!isMgmtGui(event.getView())) return;
+        if (!(event.getPlayer() instanceof Player player)) return;
 
-        BankerSession s = sessions.getOrCreate(p.getUniqueId(), "SHEKEL", "JDN");
+        BankerSession session = sessions.getOrCreate(
+                player.getUniqueId(),
+                "SHEKEL",
+                "JDN"
+        );
+        sessions.hydrateBenchFromPlayer(player, session);
 
-        // ✅ FIX: session may be empty because BankerGUI closes & clears session when switching
-        sessions.hydrateBenchFromPlayer(p, s);
-
-        if (s.benchId == null || s.benchId.isBlank()) {
-            p.sendMessage("§cBench context missing. Re-open the bench.");
-            p.closeInventory();
+        if (session.benchId == null || session.benchId.isBlank()) {
+            player.sendMessage("§cBench context missing. Re-open the bench.");
+            player.closeInventory();
             return;
         }
 
-        BenchBankStorage.BankMeta meta = bank.meta(s.benchId, s.benchOwnerUuid, "SHEKEL", "Local Bank");
+        BenchBankStorage.BankMeta meta = bank.meta(
+                session.benchId,
+                session.benchOwnerUuid,
+                "SHEKEL",
+                "Local Bank"
+        );
 
-        // ✅ Repair banks created during the “null president” period (optional but helpful)
-        if (meta != null && meta.president == null && s.benchOwnerUuid != null) {
-            meta.president = s.benchOwnerUuid;
+        if (meta.president == null && session.benchOwnerUuid != null) {
+            meta.president = session.benchOwnerUuid;
             bank.save();
         }
 
-        boolean pres = bank.isPresident(meta, p.getUniqueId());
-        long total = bank.totalDeposits(s.benchId);
-
-        BankManagementGUI.render(plugin, e.getView().getTopInventory(), meta, total, pres);
+        BankManagementGUI.render(
+                plugin,
+                event.getView().getTopInventory(),
+                meta,
+                bank.totalDeposits(session.benchId),
+                bank.isPresident(meta, player.getUniqueId())
+        );
     }
 
     @EventHandler
-    public void onMgmtClick(InventoryClickEvent e) {
-        if (!isMgmtGui(e.getView())) return;
-        if (!(e.getWhoClicked() instanceof Player p)) return;
+    public void onMgmtClick(InventoryClickEvent event) {
+        if (!isMgmtGui(event.getView())) return;
+        if (!(event.getWhoClicked() instanceof Player player)) return;
 
-        if (e.getClickedInventory() == null ||
-                !e.getClickedInventory().equals(e.getView().getTopInventory())) return;
-
-        e.setCancelled(true);
-
-        BankerSession s = sessions.getOrCreate(p.getUniqueId(), "SHEKEL", "JDN");
-
-        // ✅ FIX: hydrate bench context every time
-        sessions.hydrateBenchFromPlayer(p, s);
-
-        if (s.benchId == null || s.benchId.isBlank()) {
-            p.sendMessage("§cBench context missing. Re-open the bench.");
-            p.closeInventory();
+        if (event.getClickedInventory() == null
+                || !event.getClickedInventory().equals(
+                event.getView().getTopInventory()
+        )) {
             return;
         }
 
-        BenchBankStorage.BankMeta meta = bank.meta(s.benchId, s.benchOwnerUuid, "SHEKEL", "Local Bank");
-        if (meta != null && meta.president == null && s.benchOwnerUuid != null) {
-            meta.president = s.benchOwnerUuid;
+        event.setCancelled(true);
+
+        BankerSession session = sessions.getOrCreate(
+                player.getUniqueId(),
+                "SHEKEL",
+                "JDN"
+        );
+        sessions.hydrateBenchFromPlayer(player, session);
+
+        if (session.benchId == null || session.benchId.isBlank()) {
+            player.sendMessage("§cBench context missing. Re-open the bench.");
+            player.closeInventory();
+            return;
+        }
+
+        BenchBankStorage.BankMeta meta = bank.meta(
+                session.benchId,
+                session.benchOwnerUuid,
+                "SHEKEL",
+                "Local Bank"
+        );
+
+        if (meta.president == null && session.benchOwnerUuid != null) {
+            meta.president = session.benchOwnerUuid;
             bank.save();
         }
 
-        if (!bank.isPresident(meta, p.getUniqueId())) {
-            p.sendMessage("§cYou are not the bank president.");
-            p.closeInventory();
+        if (!bank.isPresident(meta, player.getUniqueId())) {
+            player.sendMessage("§cYou are not the bank president.");
+            player.closeInventory();
             return;
         }
 
-        String action = BankManagementGUI.actionOf(plugin, e.getCurrentItem());
+        String action = BankManagementGUI.actionOf(
+                plugin,
+                event.getCurrentItem()
+        );
         if (action == null) return;
 
         switch (action) {
             case BankManagementGUI.ACT_BACK -> {
-                BankerGUI.open(p);
+                BankerGUI.open(player);
                 return;
             }
             case BankManagementGUI.ACT_RENAME -> {
-                BankNameAnvilUI.open(p, meta.name);
+                BankNameAnvilUI.open(player, meta.name);
                 return;
             }
             case BankManagementGUI.ACT_APR -> {
-                if (e.isLeftClick()) bank.adjustDepositApr(p, meta, 0.005);
-                if (e.isRightClick()) bank.adjustDepositApr(p, meta, -0.005);
+                if (event.isLeftClick()) {
+                    bank.adjustDepositApr(player, meta, 0.005);
+                } else if (event.isRightClick()) {
+                    bank.adjustDepositApr(player, meta, -0.005);
+                }
+            }
+            case BankManagementGUI.ACT_SPREAD -> {
+                if (event.isLeftClick()) {
+                    meta.spreadPct = clamp(
+                            meta.spreadPct + 0.01,
+                            0.0,
+                            0.50
+                    );
+                } else if (event.isRightClick()) {
+                    meta.spreadPct = clamp(
+                            meta.spreadPct - 0.01,
+                            0.0,
+                            0.50
+                    );
+                }
+
+                player.sendMessage(
+                        "§6Exchange spread: §f"
+                                + String.format(
+                                Locale.US,
+                                "%.1f%%",
+                                meta.spreadPct * 100.0
+                        )
+                );
+                bank.save();
             }
             case BankManagementGUI.ACT_ALERTS -> {
-                if (e.isShiftClick() && e.isLeftClick()) {
-                    meta.lowReserveRatio = clamp(meta.lowReserveRatio + 0.05, 0.0, 1.0);
-                    p.sendMessage("§6Low reserve ratio: §f" + fmt(meta.lowReserveRatio));
-                } else if (e.isShiftClick() && e.isRightClick()) {
-                    meta.lowReserveRatio = clamp(meta.lowReserveRatio - 0.05, 0.0, 1.0);
-                    p.sendMessage("§6Low reserve ratio: §f" + fmt(meta.lowReserveRatio));
-                } else if (e.isLeftClick()) {
-                    meta.lowReserveAmount = Math.max(0, meta.lowReserveAmount + 50);
-                    p.sendMessage("§6Low reserve amount: §f" + meta.lowReserveAmount);
-                } else if (e.isRightClick()) {
-                    meta.lowReserveAmount = Math.max(0, meta.lowReserveAmount - 50);
-                    p.sendMessage("§6Low reserve amount: §f" + meta.lowReserveAmount);
+                if (event.isShiftClick() && event.isLeftClick()) {
+                    meta.lowReserveRatio = clamp(
+                            meta.lowReserveRatio + 0.05,
+                            0.0,
+                            1.0
+                    );
+                    player.sendMessage(
+                            "§6Low reserve ratio: §f"
+                                    + fmt(meta.lowReserveRatio)
+                    );
+                } else if (event.isShiftClick()
+                        && event.isRightClick()) {
+                    meta.lowReserveRatio = clamp(
+                            meta.lowReserveRatio - 0.05,
+                            0.0,
+                            1.0
+                    );
+                    player.sendMessage(
+                            "§6Low reserve ratio: §f"
+                                    + fmt(meta.lowReserveRatio)
+                    );
+                } else if (event.isLeftClick()) {
+                    meta.lowReserveAmount = Math.max(
+                            0L,
+                            meta.lowReserveAmount + 50L
+                    );
+                    player.sendMessage(
+                            "§6Low reserve amount: §f"
+                                    + meta.lowReserveAmount
+                    );
+                } else if (event.isRightClick()) {
+                    meta.lowReserveAmount = Math.max(
+                            0L,
+                            meta.lowReserveAmount - 50L
+                    );
+                    player.sendMessage(
+                            "§6Low reserve amount: §f"
+                                    + meta.lowReserveAmount
+                    );
                 }
                 bank.save();
             }
+            default -> {
+                return;
+            }
         }
 
-        long total = bank.totalDeposits(s.benchId);
-        BankManagementGUI.render(plugin, e.getView().getTopInventory(), meta, total, true);
+        BankManagementGUI.render(
+                plugin,
+                event.getView().getTopInventory(),
+                meta,
+                bank.totalDeposits(session.benchId),
+                true
+        );
     }
 
     @EventHandler
-    public void onNameGuiClick(InventoryClickEvent e) {
-        if (!isNameGui(e.getView())) return;
-        if (!(e.getWhoClicked() instanceof Player p)) return;
+    public void onNameGuiClick(InventoryClickEvent event) {
+        if (!isNameGui(event.getView())) return;
+        if (!(event.getWhoClicked() instanceof Player player)) return;
+        if (!(event.getInventory() instanceof AnvilInventory anvil)) return;
 
-        if (!(e.getInventory() instanceof AnvilInventory anvil)) return;
-
-        // Only allow result slot
-        if (e.getRawSlot() != 2) {
-            e.setCancelled(true);
+        if (event.getRawSlot() != 2) {
+            event.setCancelled(true);
             return;
         }
-        e.setCancelled(true);
+        event.setCancelled(true);
 
-        BankerSession s = sessions.getOrCreate(p.getUniqueId(), "SHEKEL", "JDN");
+        BankerSession session = sessions.getOrCreate(
+                player.getUniqueId(),
+                "SHEKEL",
+                "JDN"
+        );
+        sessions.hydrateBenchFromPlayer(player, session);
 
-        // ✅ FIX: hydrate bench context here too
-        sessions.hydrateBenchFromPlayer(p, s);
-
-        if (s.benchId == null || s.benchId.isBlank()) {
-            p.sendMessage("§cBench context missing. Re-open the bench.");
-            p.closeInventory();
+        if (session.benchId == null || session.benchId.isBlank()) {
+            player.sendMessage("§cBench context missing. Re-open the bench.");
+            player.closeInventory();
             return;
         }
 
-        BenchBankStorage.BankMeta meta = bank.meta(s.benchId, s.benchOwnerUuid, "SHEKEL", "Local Bank");
-        if (meta != null && meta.president == null && s.benchOwnerUuid != null) {
-            meta.president = s.benchOwnerUuid;
+        BenchBankStorage.BankMeta meta = bank.meta(
+                session.benchId,
+                session.benchOwnerUuid,
+                "SHEKEL",
+                "Local Bank"
+        );
+
+        if (meta.president == null && session.benchOwnerUuid != null) {
+            meta.president = session.benchOwnerUuid;
             bank.save();
         }
 
-        if (!bank.isPresident(meta, p.getUniqueId())) {
-            p.sendMessage("§cYou are not the bank president.");
-            p.closeInventory();
+        if (!bank.isPresident(meta, player.getUniqueId())) {
+            player.sendMessage("§cYou are not the bank president.");
+            player.closeInventory();
             return;
         }
 
@@ -187,26 +288,26 @@ public final class BankManagementGUIListener implements Listener {
         proposed = proposed.trim();
 
         if (proposed.isBlank()) {
-            p.sendMessage("§cName cannot be blank.");
+            player.sendMessage("§cName cannot be blank.");
             return;
         }
         if (proposed.length() > 24) {
-            p.sendMessage("§cName too long (max 24 chars).");
+            player.sendMessage("§cName too long (max 24 chars).");
             return;
         }
 
         meta.name = proposed;
         bank.save();
 
-        p.sendMessage("§aBank renamed to §f" + proposed + "§a.");
-        BankManagementGUI.open(p);
+        player.sendMessage("§aBank renamed to §f" + proposed + "§a.");
+        BankManagementGUI.open(player);
     }
 
-    private static double clamp(double v, double lo, double hi) {
-        return Math.max(lo, Math.min(hi, v));
+    private static double clamp(double value, double low, double high) {
+        return Math.max(low, Math.min(high, value));
     }
 
-    private static String fmt(double v) {
-        return String.format(Locale.US, "%.2f", v);
+    private static String fmt(double value) {
+        return String.format(Locale.US, "%.2f", value);
     }
 }
