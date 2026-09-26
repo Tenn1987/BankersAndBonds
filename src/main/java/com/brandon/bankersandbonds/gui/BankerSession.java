@@ -13,6 +13,7 @@ public final class BankerSession {
     // Moneychanger state
     public String fromCode;
     public String toCode;
+    public String bankCode;
     public long amount;
 
     // Bank bench context (set when opening a bench)

@@ -53,6 +53,27 @@ public final class BenchBankService {
                 .getOrDefault(player, 0L);
     }
 
+    public long balance(String benchId, UUID player, String code) {
+        BenchBankStorage.BankMeta meta = data.meta.get(benchId);
+        if (meta == null || code == null) return 0L;
+        String currency = code.trim().toUpperCase(Locale.ROOT);
+        if (currency.equalsIgnoreCase(meta.currency)) return balance(benchId, player);
+        return data.fxBalances.getOrDefault(benchId, Map.of())
+                .getOrDefault(currency, Map.of()).getOrDefault(player, 0L);
+    }
+
+    public long totalDeposits(String benchId, String code) {
+        BenchBankStorage.BankMeta meta = data.meta.get(benchId);
+        if (meta == null || code == null) return 0L;
+        if (code.equalsIgnoreCase(meta.currency)) return totalDeposits(benchId);
+        long total = 0L;
+        for (long value : data.fxBalances.getOrDefault(benchId, Map.of())
+                .getOrDefault(code.trim().toUpperCase(Locale.ROOT), Map.of()).values()) {
+            total = safeAdd(total, Math.max(0L, value));
+        }
+        return total;
+    }
+
     public long totalDeposits(String benchId) {
         Map<UUID, Long> accounts = data.balances.get(benchId);
         if (accounts == null) return 0L;
@@ -119,156 +140,97 @@ public final class BenchBankService {
         return meta != null && meta.removeReserve(code, units);
     }
 
-    public boolean deposit(
-            Player player,
-            String benchId,
-            BenchBankStorage.BankMeta meta,
-            long units
-    ) {
+    private Map<UUID, Long> accounts(String benchId, BenchBankStorage.BankMeta meta, String code) {
+        if (code.equalsIgnoreCase(meta.currency))
+            return data.balances.computeIfAbsent(benchId, ignored -> new HashMap<>());
+        return data.fxBalances.computeIfAbsent(benchId, ignored -> new HashMap<>())
+                .computeIfAbsent(code, ignored -> new HashMap<>());
+    }
+
+    public boolean deposit(Player player, String benchId, BenchBankStorage.BankMeta meta, long units) {
+        return deposit(player, benchId, meta, meta.currency, units);
+    }
+
+    public boolean deposit(Player player, String benchId, BenchBankStorage.BankMeta meta,
+                           String currency, long units) {
         if (!mpc.isAvailable()) {
             player.sendMessage("§cMultiPolarCurrency not available.");
             return false;
         }
-        if (units <= 0L) return false;
-
-        long removed =
-                mpc.removePhysical(player, meta.currency, units);
-
-        if (removed < units) {
-            if (removed > 0L) {
-                mpc.givePhysical(player, meta.currency, removed);
-            }
-            player.sendMessage(
-                    "§cYou don't have enough "
-                            + meta.currency
-                            + " coins."
-            );
+        String code = enabledCode(currency);
+        if (code == null || units <= 0L) {
+            player.sendMessage("§cInvalid or disabled currency/amount.");
             return false;
         }
-
-        Map<UUID, Long> accounts = data.balances.computeIfAbsent(
-                benchId,
-                ignored -> new HashMap<>()
-        );
-
-        long oldBalance =
-                accounts.getOrDefault(player.getUniqueId(), 0L);
-        accounts.put(
-                player.getUniqueId(),
-                safeAdd(oldBalance, units)
-        );
-
-        meta.addReserve(meta.currency, units);
-
-        player.sendMessage(
-                "§aDeposited §f"
-                        + units
-                        + " "
-                        + meta.currency
-                        + "§a into §f"
-                        + meta.name
-                        + "§a."
-        );
-
-        checkReserveWarnings(meta, benchId);
+        Map<UUID, Long> ledger = accounts(benchId, meta, code);
+        long old = ledger.getOrDefault(player.getUniqueId(), 0L);
+        long reserve = meta.reserve(code);
+        if (old < 0 || old > Long.MAX_VALUE - units || reserve > Long.MAX_VALUE - units) {
+            player.sendMessage("§cBank ledger cannot hold that amount.");
+            return false;
+        }
+        long removed = mpc.removePhysical(player, code, units);
+        if (removed < units) {
+            if (removed > 0) mpc.givePhysical(player, code, removed);
+            player.sendMessage("§cYou don't have enough " + code + " coins.");
+            return false;
+        }
+        ledger.put(player.getUniqueId(), old + units);
+        meta.addReserve(code, units);
+        player.sendMessage("§aDeposited §f" + units + " " + code + "§a into §f" + meta.name + "§a.");
+        checkReserveWarnings(meta, benchId, code);
         save();
         return true;
     }
 
-    public boolean withdraw(
-            Player player,
-            String benchId,
-            BenchBankStorage.BankMeta meta,
-            long units
-    ) {
+    public boolean withdraw(Player player, String benchId, BenchBankStorage.BankMeta meta, long units) {
+        return withdraw(player, benchId, meta, meta.currency, units);
+    }
+
+    public boolean withdraw(Player player, String benchId, BenchBankStorage.BankMeta meta,
+                            String currency, long units) {
         if (!mpc.isAvailable()) {
             player.sendMessage("§cMultiPolarCurrency not available.");
             return false;
         }
-        if (units <= 0L) return false;
-
-        long playerBalance =
-                balance(benchId, player.getUniqueId());
-
+        String code = enabledCode(currency);
+        if (code == null || units <= 0L) {
+            player.sendMessage("§cInvalid or disabled currency/amount.");
+            return false;
+        }
+        long playerBalance = balance(benchId, player.getUniqueId(), code);
         if (playerBalance < units) {
-            player.sendMessage("§cInsufficient bank balance.");
+            player.sendMessage("§cInsufficient " + code + " bank balance.");
             return false;
         }
-
-        long nativeReserve = meta.reserve(meta.currency);
-        if (nativeReserve < units) {
-            player.sendMessage(
-                    "§cThe bank cannot satisfy that withdrawal right now "
-                            + "(low reserves)."
-            );
-
-            notifyPresident(
-                    meta,
-                    "§cLiquidity failure: §f"
-                            + player.getName()
-                            + "§c tried to withdraw §f"
-                            + units
-                            + " "
-                            + meta.currency
-                            + "§c but reserves are only §f"
-                            + nativeReserve
-                            + "§c."
-            );
-
-            broadcastToDepositors(
-                    benchId,
-                    "§c🚨 "
-                            + meta.name
-                            + " liquidity event: a withdrawal could not "
-                            + "be satisfied due to low reserves."
-            );
+        long available = meta.reserve(code);
+        if (available < units) {
+            player.sendMessage("§cThe bank cannot satisfy that " + code + " withdrawal (low reserves).");
+            notifyPresident(meta, "§cLiquidity failure: §f" + player.getName()
+                    + "§c requested §f" + units + " " + code + "§c; reserves: §f" + available + "§c.");
+            broadcastToDepositors(benchId,
+                    "§c" + meta.name + " liquidity event: a " + code + " withdrawal could not be satisfied.");
             return false;
         }
-
-        boolean paid =
-                mpc.givePhysical(player, meta.currency, units);
-
-        if (!paid) {
-            player.sendMessage(
-                    "§cCould not create the physical payout "
-                            + "(currency missing?)."
-            );
+        // The server handles bank transactions on its main thread.
+        if (!mpc.givePhysical(player, code, units)) {
+            player.sendMessage("§cCould not create the physical payout.");
             return false;
         }
-
-        Map<UUID, Long> accounts = data.balances.computeIfAbsent(
-                benchId,
-                ignored -> new HashMap<>()
-        );
-        accounts.put(
-                player.getUniqueId(),
-                playerBalance - units
-        );
-
-        if (!meta.removeReserve(meta.currency, units)) {
-            // Defensive rollback. This should be unreachable because the
-            // reserve was checked before the payout.
-            accounts.put(player.getUniqueId(), playerBalance);
-            mpc.removePhysical(player, meta.currency, units);
-            player.sendMessage(
-                    "§cWithdrawal failed because the reserve ledger changed."
-            );
-            return false;
-        }
-
-        player.sendMessage(
-                "§aWithdrew §f"
-                        + units
-                        + " "
-                        + meta.currency
-                        + "§a from §f"
-                        + meta.name
-                        + "§a."
-        );
-
-        checkReserveWarnings(meta, benchId);
+        Map<UUID, Long> ledger = accounts(benchId, meta, code);
+        ledger.put(player.getUniqueId(), playerBalance - units);
+        meta.removeReserve(code, units);
+        player.sendMessage("§aWithdrew §f" + units + " " + code + "§a from §f" + meta.name + "§a.");
+        checkReserveWarnings(meta, benchId, code);
         save();
         return true;
+    }
+
+    private String enabledCode(String code) {
+        if (code == null) return null;
+        for (String enabled : mpc.listEnabledCurrencyCodes())
+            if (enabled.equalsIgnoreCase(code.trim())) return enabled.toUpperCase(Locale.ROOT);
+        return null;
     }
 
     public void adjustDepositApr(
@@ -297,10 +259,10 @@ public final class BenchBankService {
 
     private void checkReserveWarnings(
             BenchBankStorage.BankMeta meta,
-            String benchId
+            String benchId, String code
     ) {
-        long nativeReserves = meta.reserve(meta.currency);
-        long deposits = totalDeposits(benchId);
+        long nativeReserves = meta.reserve(code);
+        long deposits = totalDeposits(benchId, code);
 
         double ratio =
                 deposits <= 0L
@@ -317,7 +279,7 @@ public final class BenchBankService {
                             + "§e: §f"
                             + nativeReserves
                             + " "
-                            + meta.currency
+                            + code
                             + "§e (ratio §f"
                             + String.format(Locale.US, "%.2f", ratio)
                             + "§e)."
@@ -352,13 +314,12 @@ public final class BenchBankService {
     public int postDailyInterest(LocalDate date) {
         int creditedAccounts = 0;
 
-        for (Map.Entry<String, Map<UUID, Long>> entry
-                : data.balances.entrySet()) {
+        Set<String> benchIds = new HashSet<>(data.balances.keySet());
+        benchIds.addAll(data.fxBalances.keySet());
+        for (String benchId : benchIds) {
+            Map<UUID, Long> accounts = data.balances.get(benchId);
 
-            String benchId = entry.getKey();
-            Map<UUID, Long> accounts = entry.getValue();
-
-            if (accounts == null || accounts.isEmpty()) continue;
+            if (accounts == null) accounts = Map.of();
 
             BenchBankStorage.BankMeta meta =
                     data.meta.get(benchId);
@@ -387,6 +348,18 @@ public final class BenchBankService {
                         safeAdd(accountBalance, interest)
                 );
                 creditedAccounts++;
+            }
+
+            Map<String, Map<UUID, Long>> fx = data.fxBalances.getOrDefault(benchId, Map.of());
+            for (Map<UUID, Long> foreignAccounts : fx.values()) {
+                for (Map.Entry<UUID, Long> balanceEntry : foreignAccounts.entrySet()) {
+                    long accountBalance = balanceEntry.getValue() == null ? 0L : balanceEntry.getValue();
+                    if (accountBalance <= 0L) continue;
+                    long interest = (long) Math.floor(accountBalance * dailyRate);
+                    if (interest <= 0L) continue;
+                    balanceEntry.setValue(safeAdd(accountBalance, interest));
+                    creditedAccounts++;
+                }
             }
 
             // Interest increases bank liabilities, not reserves.

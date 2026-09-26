@@ -31,6 +31,8 @@ public final class BankerGUI {
     public static final int SLOT_TO = 12;
     public static final int SLOT_EXCHANGE = 22;
 
+    public static final int SLOT_BANK_CURRENCY = 10;
+    public static final String ACT_BANK_CURRENCY = "bank_currency";
     public static final int SLOT_DEPOSIT = 20;
     public static final int SLOT_WITHDRAW = 24;
     public static final int SLOT_PRES = 22;
@@ -112,18 +114,23 @@ public final class BankerGUI {
                     ACT_EXCHANGE));
 
         } else {
+            String selected = session.bankCode == null && bankMeta != null
+                    ? bankMeta.currency : session.bankCode;
+            inv.setItem(SLOT_BANK_CURRENCY, button(plugin, Material.PAPER, "Bank Currency",
+                    List.of(selected == null ? "Unavailable" : selected, "Click to cycle currencies"),
+                    ACT_BANK_CURRENCY));
             if (bankMeta == null) {
                 inv.setItem(SLOT_QUOTE, item(Material.BOOK, "Bank",
                         List.of("No bank meta (bench not bound).", "Re-open the bench.")));
             } else {
-                long nativeReserves = bankMeta.reserve(bankMeta.currency);
+                long nativeReserves = bankMeta.reserve(selected);
                 double ratio = (totalDeposits <= 0) ? 1.0 : ((double) nativeReserves / (double) totalDeposits);
                 inv.setItem(SLOT_QUOTE, item(Material.BOOK, "Bank Status",
                         List.of(
                                 bankMeta.name,
-                                "Currency: " + bankMeta.currency,
-                                "Your balance: " + bankBalance + " " + bankMeta.currency,
-                                "Native reserves: " + nativeReserves + " " + bankMeta.currency,
+                                "Account currency: " + selected,
+                                "Your balance: " + bankBalance + " " + selected,
+                                "Reserves: " + nativeReserves + " " + selected,
                                 "FX currencies held: " + bankMeta.reserves.size(),
                                 "Reserve ratio: " + String.format(Locale.US, "%.2f", ratio),
                                 "Deposit APR: " + String.format(Locale.US, "%.1f%%", bankMeta.depositApr * 100.0),
@@ -132,11 +139,11 @@ public final class BankerGUI {
             }
 
             inv.setItem(SLOT_DEPOSIT, button(plugin, Material.CHEST, "Deposit",
-                    List.of("Consumes your physical coins", "Credits bank balance"),
+                    List.of("Consumes " + selected + " coins", "Credits " + selected + " account"),
                     ACT_DEPOSIT));
 
             inv.setItem(SLOT_WITHDRAW, button(plugin, Material.DISPENSER, "Withdraw",
-                    List.of("Mints physical coins", "Only if reserves allow"),
+                    List.of("Pays " + selected + " coins", "Only if reserves allow"),
                     ACT_WITHDRAW));
 
             if (isPresident && bankMeta != null) {

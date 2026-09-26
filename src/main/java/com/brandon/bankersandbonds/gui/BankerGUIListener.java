@@ -107,6 +107,11 @@ public final class BankerGUIListener implements Listener {
             case BankerGUI.ACT_FROM -> s.fromCode = cycleCurrency(s.fromCode);
             case BankerGUI.ACT_TO -> s.toCode = cycleCurrency(s.toCode);
             case BankerGUI.ACT_AMOUNT -> s.amount = cycleAmount(s.amount);
+            case BankerGUI.ACT_BANK_CURRENCY -> {
+                if (s.mode == BankerSession.Mode.BANK && requireBenchId(p, s) != null)
+                    s.bankCode = cycleCurrency(s.bankCode == null ? bank.meta(
+                            s.benchId, s.benchOwnerUuid, defaultFrom(), "Local Bank").currency : s.bankCode);
+            }
 
             case BankerGUI.ACT_EXCHANGE -> executeExchange(p, s);
 
@@ -157,8 +162,9 @@ public final class BankerGUIListener implements Listener {
         if (s.benchId != null && !s.benchId.isBlank()) {
             String currencyDefault = mpcHook.isAvailable() ? s.fromCode : "SHEKEL";
             meta = bank.meta(s.benchId, s.benchOwnerUuid, currencyDefault, "Local Bank");
-            bal = bank.balance(s.benchId, p.getUniqueId());
-            total = bank.totalDeposits(s.benchId);
+            if (s.bankCode == null) s.bankCode = meta.currency;
+            bal = bank.balance(s.benchId, p.getUniqueId(), s.bankCode);
+            total = bank.totalDeposits(s.benchId, s.bankCode);
             pres = bank.isPresident(meta, p.getUniqueId());
         }
 
@@ -428,7 +434,7 @@ public final class BankerGUIListener implements Listener {
         BenchBankStorage.BankMeta meta = bank.meta(s.benchId, s.benchOwnerUuid, s.fromCode, "Local Bank");
         if (meta.president == null && s.benchOwnerUuid != null) meta.president = s.benchOwnerUuid;
 
-        bank.deposit(p, s.benchId, meta, s.amount);
+        bank.deposit(p, s.benchId, meta, s.bankCode == null ? meta.currency : s.bankCode, s.amount);
     }
 
     private void executeWithdraw(Player p, BankerSession s) {
@@ -441,7 +447,7 @@ public final class BankerGUIListener implements Listener {
         BenchBankStorage.BankMeta meta = bank.meta(s.benchId, s.benchOwnerUuid, s.fromCode, "Local Bank");
         if (meta.president == null && s.benchOwnerUuid != null) meta.president = s.benchOwnerUuid;
 
-        bank.withdraw(p, s.benchId, meta, s.amount);
+        bank.withdraw(p, s.benchId, meta, s.bankCode == null ? meta.currency : s.bankCode, s.amount);
     }
 
     private void handlePresidentClick(Player p, BankerSession s) {

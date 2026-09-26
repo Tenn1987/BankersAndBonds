@@ -27,6 +27,8 @@ public final class BenchBankStorage {
         public final Map<String, BankMeta> meta = new HashMap<>();
         // benchId -> playerUuid -> native-currency deposit balance
         public final Map<String, Map<UUID, Long>> balances = new HashMap<>();
+        // benchId -> currency -> playerUuid -> balance (other than the original bank currency)
+        public final Map<String, Map<String, Map<UUID, Long>>> fxBalances = new HashMap<>();
     }
 
     public static final class BankMeta {
@@ -175,6 +177,28 @@ public final class BenchBankStorage {
             }
         }
 
+        ConfigurationSection fx = yml.getConfigurationSection("fxBalances");
+        if (fx != null) for (String benchId : fx.getKeys(false)) {
+            ConfigurationSection currencies = fx.getConfigurationSection(benchId);
+            if (currencies == null) continue;
+            Map<String, Map<UUID, Long>> byCurrency = new HashMap<>();
+            for (String code : currencies.getKeys(false)) {
+                ConfigurationSection accounts = currencies.getConfigurationSection(code);
+                String normalized = normalizeCode(code);
+                if (accounts == null || normalized == null) continue;
+                Map<UUID, Long> amounts = new HashMap<>();
+                for (String id : accounts.getKeys(false)) {
+                    try {
+                        UUID uuid = UUID.fromString(id);
+                        long value = accounts.getLong(id, 0L);
+                        if (value > 0) amounts.put(uuid, value);
+                    } catch (IllegalArgumentException ignored) { }
+                }
+                byCurrency.put(normalized, amounts);
+            }
+            d.fxBalances.put(benchId, byCurrency);
+        }
+
         return d;
     }
 
@@ -219,6 +243,18 @@ public final class BenchBankStorage {
                 long balance = be.getValue() == null ? 0L : be.getValue();
                 if (balance > 0L) {
                     b.set(be.getKey().toString(), balance);
+                }
+            }
+        }
+
+        ConfigurationSection fx = yml.createSection("fxBalances");
+        for (Map.Entry<String, Map<String, Map<UUID, Long>>> e : d.fxBalances.entrySet()) {
+            ConfigurationSection currencies = fx.createSection(e.getKey());
+            for (Map.Entry<String, Map<UUID, Long>> c : e.getValue().entrySet()) {
+                ConfigurationSection accounts = currencies.createSection(c.getKey());
+                for (Map.Entry<UUID, Long> account : c.getValue().entrySet()) {
+                    if (account.getValue() != null && account.getValue() > 0)
+                        accounts.set(account.getKey().toString(), account.getValue());
                 }
             }
         }
